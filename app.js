@@ -2,8 +2,9 @@
 
 /* ======================================================
    Mandado — lista de compras para todo.
-   Todo se guarda SOLO en este teléfono (localStorage).
-   No usa internet, cuenta, cámara, contactos ni ubicación.
+   Todo se guarda en este teléfono (localStorage).
+   Opcional: lee también una Google Sheet (ver google-sheet/LEEME.md).
+   No usa cuenta, cámara, contactos ni ubicación.
    ====================================================== */
 
 const STORAGE_KEY = 'mandado.v1';
@@ -34,6 +35,7 @@ const SVG = {
   home: '<path d="M4 11l8-7 8 7"/><path d="M6 10v10h12V10"/><path d="M10 20v-5h4v5"/>',
   all: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
   proveedor: '<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/><path d="M7.5 15h9"/>',
+  sheet: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M4 9h16M4 15h16M10 9v12"/>',
 };
 function icon(name) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -228,7 +230,8 @@ let addChoice = null;    // lugar elegido a mano en la hoja de agregar
 let addWork = null;      // null = automático; true/false = elegido a mano
 let showAllStores = false;
 
-function emptyState() { return { items: [], history: {}, view: 'list', shopSel: [], shopWork: false, collapsed: [], scope: 'all' }; }
+function emptySheet() { return { url: '', last: 0, queue: [], error: '' }; }
+function emptyState() { return { items: [], history: {}, view: 'list', shopSel: [], shopWork: false, collapsed: [], scope: 'all', sheet: emptySheet() }; }
 
 function load() {
   try {
@@ -392,6 +395,7 @@ function toggleItem(id) {
   if (!it) return;
   it.done = !it.done;
   vibrate(it.done ? 15 : 8);
+  if (it.sheetId) queueSheet({ tipo: 'comprado', id: it.sheetId, valor: it.done });
   save(); render();
 }
 function buyHere(id, storeId) {
@@ -399,6 +403,7 @@ function buyHere(id, storeId) {
   if (!it) return;
   it.store = storeId; it.done = true;
   vibrate(15);
+  if (it.sheetId) queueSheet({ tipo: 'comprado', id: it.sheetId, valor: true });
   save(); render();
 }
 function removeItem(id) {
@@ -406,6 +411,7 @@ function removeItem(id) {
   if (idx < 0) return;
   const [item] = state.items.splice(idx, 1);
   lastRemoved = { items: [item], index: idx };
+  if (item.sheetId) queueSheet({ tipo: 'quitar', id: item.sheetId });
   save(); render();
   showToast(`"${item.name}" eliminado`, 'Deshacer', undo);
 }
@@ -425,6 +431,14 @@ function finishShopping() {
 }
 function undo() {
   if (!lastRemoved) return;
+  // Si el borrado aún no se mandaba a la Sheet, se cancela; si ya se mandó, queda solo en el teléfono.
+  for (const it of lastRemoved.index >= 0 ? lastRemoved.items : []) {
+    if (!it.sheetId) continue;
+    const q = state.sheet.queue;
+    const pending = q.some((o) => o.id === it.sheetId && o.tipo === 'quitar');
+    if (pending) state.sheet.queue = q.filter((o) => !(o.id === it.sheetId && o.tipo === 'quitar'));
+    else { delete it.sheetId; delete it.sheetSig; }
+  }
   if (lastRemoved.index >= 0) state.items.splice(lastRemoved.index, 0, ...lastRemoved.items);
   else state.items.push(...lastRemoved.items);
   lastRemoved = null;
@@ -442,6 +456,154 @@ function showToast(text, actionLabel, fn) {
   toastTimer = setTimeout(hideToast, 4500);
 }
 function hideToast() { $('#toast').hidden = true; toastFn = null; }
+
+/* ---------- Google Sheet (opcional) ----------
+   La Sheet "Lista de compras · Mandado" se lee con un Apps Script publicado como
+   aplicación web (google-sheet/Codigo.gs). Su enlace /exec se guarda solo en este
+   teléfono. Lo que llega de la Sheet se agrega a la lista; al palomear o borrar
+   algo que vino de ahí, el cambio se manda de regreso. Sin internet, los cambios
+   esperan en fila y se mandan en cuanto haya señal. */
+const SHEET_URL_OK = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec(\?.*)?$/;
+let sheetBusy = false;
+let sheetTimer = null;
+
+const sheetOn = () => !!(state.sheet && state.sheet.url);
+
+function queueSheet(op) {
+  if (!sheetOn()) return;
+  let q = state.sheet.queue.filter((o) => o.id !== op.id || (op.tipo !== 'quitar' && o.tipo !== op.tipo));
+  q.push(op);
+  state.sheet.queue = q;
+  // Espera unos segundos (por si tocas "Deshacer") y luego manda todo junto.
+  clearTimeout(sheetTimer);
+  sheetTimer = setTimeout(() => syncSheet(), 5000);
+}
+
+// "Súper", "Mercado", "Lácteos y huevo"... -> { store, aisle }
+function fromCategory(cat) {
+  const c = norm(String(cat || ''));
+  if (!c) return null;
+  if (c === 'supermercado') return { store: 'super', aisle: null };
+  const s = STORES.find((x) => x.id === c || norm(x.short) === c || norm(x.label) === c || norm(x.label).split(' / ').includes(c));
+  if (s) return { store: s.id, aisle: null };
+  const a = AISLES.find((x) => x.id === c || norm(x.label) === c);
+  if (a && a.id !== 'otros') return { store: 'super', aisle: a.id };
+  return null;
+}
+
+// Mezcla lo que trae la Sheet con la lista del teléfono. Regresa cuántos productos llegaron.
+function applySheet(rows) {
+  const waiting = new Set(state.sheet.queue.map((o) => o.id));
+  const remote = new Set();
+  let added = 0;
+  for (const r of rows) {
+    const sid = String(r.id || '');
+    const name = capitalize(String(r.nombre || '').trim().replace(/\s+/g, ' ')).slice(0, 60);
+    if (!sid || !name) continue;
+    remote.add(sid);
+    if (waiting.has(sid)) continue;            // tu cambio todavía no llega a la Sheet: manda el teléfono
+    const qty = String(r.cantidad || '').trim().slice(0, 12);
+    const sig = `${name}|${qty}|${r.categoria || ''}`;
+    const local = state.items.find((i) => i.sheetId === sid);
+    if (local) {
+      local.done = !!r.comprado;
+      if (local.sheetSig !== sig) {             // lo cambiaron en la Sheet
+        const cat = fromCategory(r.categoria);
+        local.name = name; local.qty = qty;
+        if (cat) { local.store = cat.store; local.aisle = cat.aisle || placeFor(name).aisle; }
+        local.sheetSig = sig;
+      }
+      continue;
+    }
+    if (r.comprado) continue;                   // ya comprado: no hace falta en la lista
+    const base = placeFor(name);
+    const cat = fromCategory(r.categoria);
+    state.items.push({
+      id: uid(), name, qty,
+      store: cat ? cat.store : base.store,
+      aisle: cat && cat.aisle ? cat.aisle : base.aisle,
+      work: base.work, done: false, t: Date.now(),
+      sheetId: sid, sheetSig: sig,
+    });
+    added++;
+  }
+  // Lo que borraron de la Sheet y aún no comprabas, también sale de la app.
+  state.items = state.items.filter((i) => !i.sheetId || i.done || remote.has(i.sheetId) || waiting.has(i.sheetId));
+  return added;
+}
+
+async function syncSheet({ manual = false } = {}) {
+  if (!sheetOn() || sheetBusy) return;
+  clearTimeout(sheetTimer);
+  if (!navigator.onLine) {
+    if (manual) showToast('Sin internet: actualizo en cuanto haya señal');
+    return;
+  }
+  sheetBusy = true;
+  renderSheetCard();
+  const sent = state.sheet.queue.slice();
+  try {
+    const opts = sent.length ? { method: 'POST', body: JSON.stringify({ ops: sent }) } : {};
+    const res = await fetch(state.sheet.url, { ...opts, cache: 'no-store', redirect: 'follow' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    if (!data || !data.ok || !Array.isArray(data.items)) throw new Error('respuesta');
+    state.sheet.queue = state.sheet.queue.filter((o) => !sent.includes(o));
+    const added = applySheet(data.items);
+    state.sheet.last = Date.now();
+    state.sheet.error = '';
+    save(); render();
+    if (added) showToast(added > 1 ? `Llegaron ${added} de tu Google Sheet` : 'Llegó 1 de tu Google Sheet');
+    else if (manual) showToast('Tu lista ya está al día');
+  } catch (e) {
+    state.sheet.error = 'No se pudo leer la Sheet';
+    save();
+    if (manual) showToast('No pude leer tu Google Sheet. Revisa el enlace.');
+  } finally {
+    sheetBusy = false;
+    renderSheetCard();
+  }
+}
+
+function connectSheet() {
+  const cur = state.sheet.url;
+  const msg = cur
+    ? 'Enlace de tu Google Sheet (termina en /exec). Déjalo vacío para desconectarla.'
+    : 'Pega el enlace de tu Google Sheet (el de Apps Script, termina en /exec).';
+  const raw = window.prompt(msg, cur);
+  if (raw === null) return;
+  const url = raw.trim();
+  if (!url) {
+    if (!cur) return;
+    // Lo que vino de la Sheet se queda en la lista, ya como algo normal del teléfono.
+    for (const it of state.items) { delete it.sheetId; delete it.sheetSig; }
+    state.sheet = emptySheet();
+    save(); render();
+    showToast('Google Sheet desconectada');
+    return;
+  }
+  if (!SHEET_URL_OK.test(url)) { showToast('Ese enlace no es el de Apps Script (/exec)'); return; }
+  state.sheet.url = url;
+  state.sheet.error = '';
+  save();
+  syncSheet({ manual: true });
+}
+
+function renderSheetCard() {
+  const on = sheetOn();
+  const s = state.sheet;
+  let status;
+  if (!on) status = 'Conéctala para que te lleguen los ingredientes del menú.';
+  else if (sheetBusy) status = 'Actualizando…';
+  else if (s.error) status = s.error + (s.queue.length ? ` · ${s.queue.length} cambio${s.queue.length > 1 ? 's' : ''} por mandar` : '');
+  else if (s.queue.length) status = `${s.queue.length} cambio${s.queue.length > 1 ? 's' : ''} por mandar`;
+  else if (s.last) status = 'Al día · ' + new Date(s.last).toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' });
+  else status = 'Conectada';
+  $('#sheet-status').textContent = status;
+  $('#sheet-sync').hidden = !on;
+  $('#sheet-sync').disabled = sheetBusy;
+  $('#sheet-connect').textContent = on ? 'Cambiar' : 'Conectar';
+}
 
 // ---------- Componentes ----------
 function pill(content, pressed, onClick, extra = '') {
@@ -590,8 +752,12 @@ async function keepScreenOn(on) {
   } catch (e) { wakeLock = null; }
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && state.view === 'shop') keepScreenOn(true);
+  if (document.visibilityState !== 'visible') return;
+  if (state.view === 'shop') keepScreenOn(true);
+  // Al volver a la app, revisa la Sheet (como mucho una vez cada 30 s).
+  if (sheetOn() && Date.now() - (state.sheet.last || 0) > 30000) syncSheet();
 });
+window.addEventListener('online', () => { if (sheetOn()) syncSheet(); });
 
 function setRing(done, total) {
   const C = 2 * Math.PI * 20;
@@ -659,6 +825,7 @@ function renderScope() {
 
 function renderList() {
   renderScope();
+  renderSheetCard();
   const root = $('#list-groups');
   root.innerHTML = '';
   const scoped = state.items.filter(inScope);
@@ -972,6 +1139,9 @@ $('#add-form').addEventListener('submit', (e) => {
 });
 $('#edit-name').addEventListener('input', renderEditor);
 $('#finish-btn').addEventListener('click', finishShopping);
+$('#sheet-icon').appendChild(icon('sheet'));
+$('#sheet-connect').addEventListener('click', connectSheet);
+$('#sheet-sync').addEventListener('click', () => syncSheet({ manual: true }));
 $('#toast-action').addEventListener('click', () => { const fn = toastFn; hideToast(); if (fn) fn(); });
 $('#edit-save').addEventListener('click', saveEditor);
 $('#edit-delete').addEventListener('click', () => { const id = editing.id; closeEditor(); removeItem(id); });
@@ -994,8 +1164,11 @@ if (state.shopStore !== undefined || !Array.isArray(state.shopSel)) {   // versi
 for (const it of state.items) if (typeof it.work !== 'boolean') it.work = placeFor(it.name).work;
 state.shopSel = state.shopSel.slice(0, 1); // solo un lugar a la vez
 delete state.shopStore;
+state.sheet = Object.assign(emptySheet(), state.sheet || {});
+if (!Array.isArray(state.sheet.queue)) state.sheet.queue = [];
 save();
 setView(state.view);
+syncSheet();
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});

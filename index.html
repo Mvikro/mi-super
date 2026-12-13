@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700&family=Roboto+Mono:wght@400;500&display=swap">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="Mi lista de compras para todo: súper, mercado, tlapalería, hogar y más. Sin conexión y sin permisos.">
+  <meta name="description" content="Mi lista de compras para todo: súper, mercado, tlapalería, hogar y más. Funciona sin conexión y puede leer tu Google Sheet.">
   <title>Mandado</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon-neon-192.png" type="image/png">
@@ -40,6 +40,15 @@
       <div class="empty" id="empty-list" hidden>
         <p class="empty-title">Tu lista está vacía</p>
         <p>Toca <b>+</b> para agregar lo que necesites: comida, un pegamento, una repisa…</p>
+      </div>
+      <div class="sheet-card" id="sheet-card">
+        <span class="tile" id="sheet-icon"></span>
+        <div class="sheet-card-text">
+          <b>Google Sheet</b>
+          <span id="sheet-status"></span>
+        </div>
+        <button type="button" class="link" id="sheet-sync" hidden>Actualizar</button>
+        <button type="button" class="link" id="sheet-connect">Conectar</button>
       </div>
     </section>
 
