@@ -1,6 +1,6 @@
 // Mandado: copia guardada en el teléfono para que abra SIEMPRE, con o sin internet.
 // Estrategia: abre al instante con lo guardado y, si hay internet, actualiza en segundo plano.
-const CACHE = 'mandado-v6';
+const CACHE = 'mandado-v7';
 const FONTS = 'mandado-fuentes';
 const HOME = './';
 const FILES = [

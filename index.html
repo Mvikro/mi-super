@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700&family=Roboto+Mono:wght@400;500&display=swap">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="Mi lista de compras para todo: súper, mercado, tlapalería, hogar y más. Funciona sin conexión y puede leer tu Google Sheet.">
+  <meta name="description" content="Mi lista de compras para todo: súper, mercado, tlapalería, hogar y más. Lleva lo que tienes en casa y cuánto gastas. Funciona sin conexión y puede leer tu Google Sheet.">
   <title>Mandado</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon-neon-192.png" type="image/png">
@@ -69,13 +69,44 @@
         <button id="finish-btn" class="btn-outline">Terminar compra</button>
       </div>
     </section>
+
+    <!-- EN CASA -->
+    <section id="view-casa" class="view" hidden>
+      <p class="casa-note" id="casa-note" hidden></p>
+      <div id="casa-groups"></div>
+      <div class="empty" id="empty-casa" hidden>
+        <p class="empty-title">Todavía no hay nada aquí</p>
+        <p>Lo que palomees en tu lista llega aquí solito, con su precio. Si ya tienes cosas en casa, toca <b>+</b> para agregarlas.</p>
+      </div>
+    </section>
+
+    <!-- GASTOS -->
+    <section id="view-gasto" class="view" hidden>
+      <div class="stats">
+        <div class="stat"><span class="stat-label">Esta semana</span><b id="spend-week">$0</b></div>
+        <div class="stat"><span class="stat-label">Este mes</span><b id="spend-month">$0</b></div>
+      </div>
+      <p class="casa-note" id="spend-note" hidden></p>
+      <div id="gasto-body">
+        <h3 class="label" id="spend-places-title">Este mes por lugar</h3>
+        <div id="spend-places"></div>
+        <h3 class="label">Últimas compras</h3>
+        <div id="spend-last"></div>
+      </div>
+      <div class="empty" id="empty-gasto" hidden>
+        <p class="empty-title">Aún no hay compras</p>
+        <p>Cuando palomees algo de tu lista te pregunto cuánto pagaste, y aquí lo vas sumando.</p>
+      </div>
+    </section>
   </main>
 
   <!-- Barra inferior -->
   <nav class="bottom-nav">
     <button id="nav-list" class="nav-btn" aria-label="Mi lista" aria-current="page"></button>
-    <button id="fab" class="fab" aria-label="Agregar"></button>
     <button id="nav-shop" class="nav-btn" aria-label="De compras"></button>
+    <button id="fab" class="fab" aria-label="Agregar"></button>
+    <button id="nav-casa" class="nav-btn" aria-label="En casa"></button>
+    <button id="nav-gasto" class="nav-btn" aria-label="Gastos"></button>
   </nav>
 
   <!-- Hoja: agregar -->
@@ -134,6 +165,28 @@
       <div class="sheet-actions">
         <button id="edit-delete" class="btn-ghost">Eliminar</button>
         <button id="edit-save" class="btn-primary">Guardar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hoja: precio al comprar / detalle de lo que tienes en casa -->
+  <div id="price-sheet" class="sheet-backdrop" hidden>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="price-title">
+      <div class="handle"></div>
+      <h2 id="price-title">¿Cuánto pagaste?</h2>
+      <p class="price-for" id="price-for"></p>
+      <div class="field-row price-row">
+        <span class="field-icon" id="price-icon"></span>
+        <span class="money-sign">$</span>
+        <input id="price-input" type="text" inputmode="decimal" placeholder="0.00" maxlength="10" enterkeyhint="done" aria-label="Precio">
+      </div>
+      <div class="sheet-actions">
+        <button type="button" id="price-skip" class="btn-ghost">Sin precio</button>
+        <button type="button" id="price-save" class="btn-primary">Guardar</button>
+      </div>
+      <div id="price-inv" hidden>
+        <button type="button" id="inv-out" class="btn-outline">Se acabó · anotar en la lista</button>
+        <button type="button" id="inv-remove" class="link inv-remove">Quitar sin anotar en la lista</button>
       </div>
     </div>
   </div>
