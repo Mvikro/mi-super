@@ -15,6 +15,7 @@
  *
  * Historial   Comprado el | Artículo | Cantidad | Categoría | Precio | Se acabó el | Días que duró | ID
  *   Cada compra hecha desde la app. Cuando se acaba, se llenan las dos columnas de "se acabó".
+ *   Los gastos de la app salen de aquí: si borras una fila, esa compra se quita de la app.
  *
  * Las columnas ID las llena el script. No las toques.
  */
@@ -28,9 +29,9 @@ const ENC_HIST = ['Comprado el', 'Artículo', 'Cantidad', 'Categoría', 'Precio'
 const FORMATO_FECHA = 'dd/mm/yyyy';
 const FORMATO_PRECIO = '$#,##0.00';
 
-// GET: regresa la lista y el inventario.
+// GET: regresa la lista, el inventario y el historial de compras.
 function doGet() {
-  return responder_(() => ({ ok: true, v: 2, items: leer_(), inventario: leerInv_() }));
+  return responder_(todo_);
 }
 
 // POST: aplica los cambios hechos en la app y regresa todo actualizado.
@@ -39,7 +40,11 @@ function doPost(e) {
   let body = {};
   try { body = JSON.parse((e && e.postData && e.postData.contents) || '{}'); } catch (err) { body = {}; }
   const ops = Array.isArray(body.ops) ? body.ops : [];
-  return responder_(() => { aplicar_(ops); return { ok: true, v: 2, items: leer_(), inventario: leerInv_() }; });
+  return responder_(() => { aplicar_(ops); return todo_(); });
+}
+
+function todo_() {
+  return { ok: true, v: 3, items: leer_(), inventario: leerInv_(), historial: leerHist_() };
 }
 
 // Un cambio a la vez (por si la app y alguien más escriben al mismo tiempo).
@@ -223,6 +228,37 @@ function leerInv_() {
   return out;
 }
 
+// Historial: es lo que la app usa para los gastos. Si borras una fila aquí, se quita de la app.
+function leerHist_() {
+  const sh = pestana_(HOJA_HIST, ENC_HIST);
+  const c = colsHist_(sh);
+  const n = sh.getLastRow();
+  if (n < 2) return [];
+  const rango = sh.getRange(2, 1, n - 1, c.ancho);
+  const raw = rango.getValues();
+  const txt = rango.getDisplayValues();
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    const nombre = String(txt[i][c.articulo - 1]).trim();
+    if (!nombre) continue;
+    let id = String(txt[i][c.id - 1]).trim();
+    if (!id) {
+      id = 'h' + Utilities.getUuid().replace(/-/g, '').slice(0, 8);
+      sh.getRange(i + 2, c.id).setValue(id);
+    }
+    out.push({
+      id: id,
+      nombre: nombre,
+      cantidad: String(txt[i][c.cantidad - 1]).trim(),
+      categoria: String(txt[i][c.categoria - 1]).trim(),
+      fecha: textoFecha_(raw[i][c.fecha - 1], txt[i][c.fecha - 1]),
+      precio: precio_(raw[i][c.precio - 1]),
+      acabo: textoFecha_(raw[i][c.acabo - 1], txt[i][c.acabo - 1]),
+    });
+  }
+  return out;
+}
+
 // ---------- Cambios desde la app ----------
 function aplicar_(ops) {
   ops.forEach((op) => {
@@ -236,6 +272,7 @@ function aplicar_(ops) {
         case 'precio': ponerPrecio_(op.id, op.valor); break;
         case 'descomprar': bajaInv_(op.id); bajaHist_(op.id); break;
         case 'seacabo': seAcabo_(op); break;
+        case 'borrarcompra': bajaHist_(op.id); break;
         default: break;
       }
     } catch (err) {
