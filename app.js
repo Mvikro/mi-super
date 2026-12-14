@@ -4,6 +4,8 @@
    Mandado — lista de compras para todo.
    Todo se guarda en este teléfono (localStorage).
    Opcional: lee también una Google Sheet (ver google-sheet/LEEME.md).
+   "En casa" lleva el inventario de lo que compraste (con su precio) y
+   "Gastos" suma cuánto llevas en la semana y en el mes.
    No usa cuenta, cámara, contactos ni ubicación.
    ====================================================== */
 
@@ -36,6 +38,7 @@ const SVG = {
   all: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
   proveedor: '<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/><path d="M7.5 15h9"/>',
   sheet: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M4 9h16M4 15h16M10 9v12"/>',
+  coin: '<circle cx="12" cy="12" r="8.5"/><path d="M14.6 9.3c-.6-.8-1.5-1.2-2.6-1.2-1.6 0-2.7.8-2.7 2s1 1.7 2.8 2c1.8.3 2.8.9 2.8 2.1 0 1.3-1.2 2.1-2.9 2.1-1.2 0-2.2-.5-2.8-1.3M12 6.5V8M12 16.1v1.4"/>',
 };
 function icon(name) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -229,9 +232,11 @@ let editing = null;      // { id, store, aisle }
 let addChoice = null;    // lugar elegido a mano en la hoja de agregar
 let addWork = null;      // null = automático; true/false = elegido a mano
 let showAllStores = false;
+let addMode = 'list';     // 'list' = a la lista de compras; 'casa' = a lo que ya tienes
+let pricing = null;      // hoja de precio abierta: { mode: 'buy' | 'inv', id }
 
 function emptySheet() { return { url: '', last: 0, queue: [], error: '' }; }
-function emptyState() { return { items: [], history: {}, view: 'list', shopSel: [], shopWork: false, collapsed: [], scope: 'all', sheet: emptySheet() }; }
+function emptyState() { return { items: [], history: {}, inv: [], buys: [], view: 'list', shopSel: [], shopWork: false, collapsed: [], scope: 'all', sheet: emptySheet() }; }
 
 function load() {
   try {
@@ -264,6 +269,37 @@ const store = (id) => STORES.find((s) => s.id === id) || STORES.at(-1);
 const aisleName = (id) => (AISLES.find((a) => a.id === id) || AISLES.at(-1)).label;
 const capitalize = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const vibrate = (ms) => { try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) {} };
+const rid = (p) => p + Math.random().toString(16).slice(2, 10).padEnd(8, '0'); // ID para la Sheet
+
+// ---------- Fechas y dinero ----------
+const pad2 = (n) => String(n).padStart(2, '0');
+function dayStr(d = new Date()) { return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; }
+function parseDay(s) { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || ''); return m ? new Date(+m[1], m[2] - 1, +m[3]) : null; }
+function daysAgo(s) { const d = parseDay(s); return d ? Math.round((parseDay(dayStr()) - d) / 864e5) : null; }
+function agoText(s) {
+  const n = daysAgo(s);
+  if (n === null) return '';
+  return n <= 0 ? 'hoy' : n === 1 ? 'ayer' : n < 7 ? `hace ${n} días` : n < 14 ? 'hace una semana'
+    : n < 60 ? `hace ${Math.floor(n / 7)} semanas` : `hace ${Math.floor(n / 30)} meses`;
+}
+function shortDay(s) {
+  const n = daysAgo(s);
+  if (n === null) return '';
+  if (n <= 1) return n <= 0 ? 'Hoy' : 'Ayer';
+  return parseDay(s).toLocaleDateString('es-MX', { day: 'numeric', month: 'short' }).replace('.', '');
+}
+function money(n) {
+  return '$' + n.toLocaleString('es-MX', { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 });
+}
+// "45", "$45.50", "45,5", "1,250.00" -> número; vacío o raro -> null
+function parsePrice(v) {
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 ? Math.round(v * 100) / 100 : null;
+  let t = String(v == null ? '' : v).replace(/[$\s]/g, '');
+  if (!t) return null;
+  t = t.includes(',') && t.includes('.') ? t.replace(/,/g, '') : t.replace(',', '.');
+  const n = Number(t);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null;
+}
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -396,15 +432,19 @@ function toggleItem(id) {
   it.done = !it.done;
   vibrate(it.done ? 15 : 8);
   if (it.sheetId) queueSheet({ tipo: 'comprado', id: it.sheetId, valor: it.done });
+  if (!it.done) unbuy(it);
   save(); render();
+  if (it.done && !it.work) askPrice(it);   // lo de casa pasa a "En casa" con su precio
 }
 function buyHere(id, storeId) {
   const it = state.items.find((i) => i.id === id);
   if (!it) return;
+  const was = it.done;
   it.store = storeId; it.done = true;
   vibrate(15);
   if (it.sheetId) queueSheet({ tipo: 'comprado', id: it.sheetId, valor: true });
   save(); render();
+  if (!was && !it.work) askPrice(it);
 }
 function removeItem(id) {
   const idx = state.items.findIndex((i) => i.id === id);
@@ -445,6 +485,103 @@ function undo() {
   hideToast(); save(); render();
 }
 
+/* ---------- En casa (inventario) y gastos ----------
+   Al palomear algo de casa te pregunta cuánto pagaste y pasa a "En casa".
+   "Se acabó" lo quita de ahí y lo regresa a tu lista. Cada compra queda en
+   state.buys para sumar el gasto. Con la Sheet conectada, todo se guarda en
+   las pestañas Inventario e Historial. Lo de trabajo no entra aquí. */
+// Texto de categoría igual que en la pestaña Lista: pasillo si es del súper, si no el lugar
+function catText(storeId, aisle) {
+  return storeId === 'super' && aisle && aisle !== 'otros' ? aisleName(aisle) : store(storeId).short;
+}
+function invOp(tipo, x) {
+  return { tipo, id: x.id, nombre: x.name, cantidad: x.qty || '', categoria: catText(x.store, x.aisle),
+    precio: x.price == null ? '' : x.price, fecha: x.bought || '' };
+}
+function commitBuy(itemId, price) {
+  const it = state.items.find((i) => i.id === itemId);
+  if (!it || !it.done || it.invId) return;
+  const x = { id: rid('i'), name: it.name, qty: it.qty || '', store: it.store, aisle: it.aisle || 'otros', price, bought: dayStr(), buy: true };
+  it.invId = x.id;
+  state.inv.push(x);
+  state.buys.push({ id: x.id, name: x.name, store: x.store, aisle: x.aisle, price, day: x.bought });
+  if (state.buys.length > 2000) state.buys = state.buys.slice(-2000);
+  queueInv(invOp('comprar', x));
+  save(); render();
+  showToast(price == null ? `${x.name} ya está en En casa` : `${x.name} · ${money(price)} · ya está en En casa`);
+}
+// Lo desmarcaste: no lo compraste, sale de En casa y del gasto
+function unbuy(it) {
+  if (!it.invId) return;
+  const id = it.invId;
+  delete it.invId;
+  state.inv = state.inv.filter((x) => x.id !== id);
+  state.buys = state.buys.filter((b) => b.id !== id);
+  queueInv({ tipo: 'descomprar', id });
+}
+function setInvPrice(id, price) {
+  const x = state.inv.find((v) => v.id === id);
+  if (!x || x.price === price) return;
+  x.price = price;
+  const b = state.buys.find((v) => v.id === id);
+  if (b) b.price = price;
+  queueInv({ tipo: 'precio', id, valor: price == null ? '' : price });
+  save(); render();
+}
+// Ya lo tienes en casa (sin comprarlo ahora)
+function addInv(rawName, qty, chosenStore) {
+  const name = capitalize(rawName.trim().replace(/\s+/g, ' ')).slice(0, 60);
+  if (!name) return null;
+  const had = state.inv.find((v) => norm(v.name) === norm(name));
+  if (had) return had;
+  const p = placeFor(name);
+  const st = chosenStore && chosenStore !== 'auto' ? chosenStore : p.store;
+  const x = { id: rid('i'), name, qty: (qty || '').trim(), store: st, aisle: p.aisle, price: null, bought: '', buy: false };
+  state.inv.push(x);
+  remember(name, st, p.aisle, false);
+  queueInv(invOp('tengo', x));
+  save(); render();
+  return x;
+}
+// Se acabó: sale de En casa y (si toList) regresa a tu lista de compras
+function ranOut(id, toList) {
+  const idx = state.inv.findIndex((v) => v.id === id);
+  if (idx < 0) return;
+  const [x] = state.inv.splice(idx, 1);
+  let item = null;
+  let listOp = null;
+  if (toList && !state.items.some((i) => !i.done && norm(i.name) === norm(x.name))) {
+    item = { id: uid(), name: x.name, qty: x.qty || '', store: x.store, aisle: x.aisle || 'otros', work: false, done: false, t: Date.now() };
+    if (sheetOn()) {
+      const categoria = catText(item.store, item.aisle);
+      item.sheetId = rid('m');
+      item.sheetSig = `${item.name}|${item.qty}|${categoria}`;
+      listOp = { id: item.sheetId, nombre: item.name, cantidad: item.qty, categoria };
+    }
+    state.items.push(item);
+    remember(item.name, item.store, item.aisle, false).count += 1;
+  }
+  const b = state.buys.find((v) => v.id === x.id);
+  const prevOut = b ? b.out : undefined;
+  if (b) b.out = dayStr();
+  const op = { tipo: 'seacabo', id: x.id, fecha: dayStr(), lista: listOp };
+  queueInv(op);
+  vibrate(12);
+  save(); render();
+  showToast(toList ? `${x.name} regresó a tu lista` : `Quitaste ${x.name}`, 'Deshacer', () => {
+    const pending = state.sheet.queue.includes(op) && !inFlight.includes(op);
+    if (pending) state.sheet.queue = state.sheet.queue.filter((o) => o !== op);
+    state.inv.splice(Math.min(idx, state.inv.length), 0, x);
+    if (b) b.out = prevOut;
+    if (item) {
+      state.items = state.items.filter((i) => i !== item);
+      if (!pending && item.sheetId) queueSheet({ tipo: 'quitar', id: item.sheetId });
+    }
+    if (!pending) queueInv(invOp('tengo', x));   // ya se había mandado: regrésalo a Inventario
+    save(); render();
+  });
+}
+
 function showToast(text, actionLabel, fn) {
   $('#toast-text').textContent = text;
   $('#toast-action').textContent = actionLabel || '';
@@ -462,10 +599,14 @@ function hideToast() { $('#toast').hidden = true; toastFn = null; }
    aplicación web (google-sheet/Codigo.gs). Su enlace /exec se guarda solo en este
    teléfono. Lo que llega de la Sheet se agrega a la lista; al palomear o borrar
    algo que vino de ahí, el cambio se manda de regreso. Sin internet, los cambios
-   esperan en fila y se mandan en cuanto haya señal. */
+   esperan en fila y se mandan en cuanto haya señal.
+   El inventario (En casa) va a las pestañas Inventario e Historial con las
+   operaciones comprar, tengo, precio, descomprar y seacabo. */
 const SHEET_URL_OK = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec(\?.*)?$/;
 let sheetBusy = false;
 let sheetTimer = null;
+let inFlight = [];        // cambios que van en camino a la Sheet ahorita
+const INV_OPS = new Set(['comprar', 'tengo', 'precio', 'descomprar', 'seacabo']);
 
 const sheetOn = () => !!(state.sheet && state.sheet.url);
 
@@ -474,9 +615,32 @@ function queueSheet(op) {
   let q = state.sheet.queue.filter((o) => o.id !== op.id || (op.tipo !== 'quitar' && o.tipo !== op.tipo));
   q.push(op);
   state.sheet.queue = q;
-  // Espera unos segundos (por si tocas "Deshacer") y luego manda todo junto.
+  scheduleSync();
+}
+// Espera unos segundos (por si tocas "Deshacer") y luego manda todo junto.
+function scheduleSync() {
   clearTimeout(sheetTimer);
   sheetTimer = setTimeout(() => syncSheet(), 5000);
+}
+
+// Cambios del inventario. Si el alta todavía no sale del teléfono, se corrige ahí mismo.
+function queueInv(op) {
+  if (!sheetOn()) return;
+  const q = state.sheet.queue;
+  const mine = (o) => o.id === op.id && INV_OPS.has(o.tipo) && !inFlight.includes(o);
+  const creating = q.find((o) => mine(o) && (o.tipo === 'comprar' || o.tipo === 'tengo'));
+  if (op.tipo === 'descomprar') {
+    state.sheet.queue = q.filter((o) => !(mine(o) && o.tipo !== 'seacabo'));
+    if (!creating) state.sheet.queue.push(op);
+  } else if (op.tipo === 'precio' && creating) {
+    creating.precio = op.valor;
+  } else if (op.tipo === 'precio') {
+    state.sheet.queue = q.filter((o) => !(mine(o) && o.tipo === 'precio'));
+    state.sheet.queue.push(op);
+  } else {
+    q.push(op);
+  }
+  scheduleSync();
 }
 
 // "Súper", "Mercado", "Lácteos y huevo"... -> { store, aisle }
@@ -493,7 +657,7 @@ function fromCategory(cat) {
 
 // Mezcla lo que trae la Sheet con la lista del teléfono. Regresa cuántos productos llegaron.
 function applySheet(rows) {
-  const waiting = new Set(state.sheet.queue.map((o) => o.id));
+  const waiting = new Set(state.sheet.queue.flatMap((o) => [o.id, o.lista && o.lista.id]).filter(Boolean));
   const remote = new Set();
   let added = 0;
   for (const r of rows) {
@@ -532,6 +696,47 @@ function applySheet(rows) {
   return added;
 }
 
+// Mezcla la pestaña Inventario con lo que hay en el teléfono.
+function applyInv(rows) {
+  const q = state.sheet.queue;
+  const ofType = (...t) => new Set(q.filter((o) => t.includes(o.tipo)).map((o) => o.id));
+  const pendingNew = ofType('comprar', 'tengo');
+  const pendingGone = ofType('seacabo', 'descomprar');
+  const pendingPrice = new Map(q.filter((o) => o.tipo === 'precio').map((o) => [o.id, parsePrice(o.valor)]));
+  const local = new Map(state.inv.map((x) => [x.id, x]));
+  const next = [];
+  const seen = new Set();
+  for (const r of rows) {
+    const id = String(r.id || '');
+    const name = capitalize(String(r.nombre || '').trim().replace(/\s+/g, ' ')).slice(0, 60);
+    if (!id || !name || seen.has(id)) continue;
+    seen.add(id);
+    if (pendingGone.has(id)) continue;          // ya se acabó en el teléfono
+    const old = local.get(id);
+    const base = placeFor(name);
+    const cat = fromCategory(r.categoria);
+    const x = old || { id, buy: false };
+    x.name = name;
+    x.qty = String(r.cantidad || '').trim().slice(0, 12);
+    x.store = cat ? cat.store : (old ? old.store : base.store);
+    x.aisle = cat && cat.aisle ? cat.aisle : (old && old.name === name ? old.aisle : base.aisle);
+    x.price = pendingPrice.has(id) ? pendingPrice.get(id) : parsePrice(r.precio);
+    x.bought = parseDay(r.fecha) ? r.fecha : '';
+    x.sheet = true;
+    next.push(x);
+  }
+  for (const x of state.inv) {
+    if (seen.has(x.id)) continue;
+    if (pendingNew.has(x.id)) { next.push(x); continue; }   // va en camino
+    if (!x.sheet) {                                          // nunca se había subido: súbelo
+      next.push(x);
+      queueInv(invOp(x.buy ? 'comprar' : 'tengo', x));
+    }
+    // Si ya estaba en la Sheet y ya no viene, lo quitaron de allá.
+  }
+  state.inv = next;
+}
+
 async function syncSheet({ manual = false } = {}) {
   if (!sheetOn() || sheetBusy) return;
   clearTimeout(sheetTimer);
@@ -542,14 +747,20 @@ async function syncSheet({ manual = false } = {}) {
   sheetBusy = true;
   renderSheetCard();
   const sent = state.sheet.queue.slice();
+  inFlight = sent;
   try {
     const opts = sent.length ? { method: 'POST', body: JSON.stringify({ ops: sent }) } : {};
     const res = await fetch(state.sheet.url, { ...opts, cache: 'no-store', redirect: 'follow' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     if (!data || !data.ok || !Array.isArray(data.items)) throw new Error('respuesta');
-    state.sheet.queue = state.sheet.queue.filter((o) => !sent.includes(o));
+    // Un script viejo no regresa "inventario": esos cambios se guardan hasta que lo actualices.
+    const invOk = Array.isArray(data.inventario);
+    state.sheet.queue = state.sheet.queue.filter((o) => !sent.includes(o) || (!invOk && INV_OPS.has(o.tipo)));
+    state.sheet.old = !invOk;
+    inFlight = [];
     const added = applySheet(data.items);
+    if (invOk) applyInv(data.inventario);
     state.sheet.last = Date.now();
     state.sheet.error = '';
     save(); render();
@@ -561,6 +772,7 @@ async function syncSheet({ manual = false } = {}) {
     if (manual) showToast('No pude leer tu Google Sheet. Revisa el enlace.');
   } finally {
     sheetBusy = false;
+    inFlight = [];
     renderSheetCard();
   }
 }
@@ -577,6 +789,7 @@ function connectSheet() {
     if (!cur) return;
     // Lo que vino de la Sheet se queda en la lista, ya como algo normal del teléfono.
     for (const it of state.items) { delete it.sheetId; delete it.sheetSig; }
+    for (const x of state.inv) delete x.sheet;   // si la vuelves a conectar, se sube otra vez
     state.sheet = emptySheet();
     save(); render();
     showToast('Google Sheet desconectada');
@@ -595,6 +808,7 @@ function renderSheetCard() {
   let status;
   if (!on) status = 'Conéctala para que te lleguen los ingredientes del menú.';
   else if (sheetBusy) status = 'Actualizando…';
+  else if (s.old) status = 'Actualiza el script para guardar tu inventario';
   else if (s.error) status = s.error + (s.queue.length ? ` · ${s.queue.length} cambio${s.queue.length > 1 ? 's' : ''} por mandar` : '');
   else if (s.queue.length) status = `${s.queue.length} cambio${s.queue.length > 1 ? 's' : ''} por mandar`;
   else if (s.last) status = 'Al día · ' + new Date(s.last).toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' });
@@ -729,15 +943,16 @@ function byStore(items) { return STORES.map((s) => [s.id, items.filter((i) => i.
 function byAisle(items) { return AISLES.map((a) => [a.id, items.filter((i) => (i.aisle || 'otros') === a.id)]).filter(([, l]) => l.length); }
 
 // ---------- Vistas ----------
+const VIEWS = ['list', 'shop', 'casa', 'gasto'];
 function setView(view) {
+  if (!VIEWS.includes(view)) view = 'list';
   state.view = view;
   save();
-  $('#nav-list').toggleAttribute('aria-current', view === 'list');
-  $('#nav-shop').toggleAttribute('aria-current', view === 'shop');
-  if (view === 'list') $('#nav-list').setAttribute('aria-current', 'page');
-  if (view === 'shop') $('#nav-shop').setAttribute('aria-current', 'page');
-  $('#view-list').hidden = view !== 'list';
-  $('#view-shop').hidden = view !== 'shop';
+  for (const v of VIEWS) {
+    if (v === view) $('#nav-' + v).setAttribute('aria-current', 'page');
+    else $('#nav-' + v).removeAttribute('aria-current');
+    $('#view-' + v).hidden = v !== view;
+  }
   window.scrollTo({ top: 0 });
   keepScreenOn(view === 'shop');
   render();
@@ -766,6 +981,13 @@ function setRing(done, total) {
   f.style.strokeDashoffset = total ? C * (1 - done / total) : C;
   $('#ring-text').textContent = total ? `${done}/${total}` : '0';
 }
+function setRingCount(n) {
+  const C = 2 * Math.PI * 20;
+  const f = $('#ring-fill');
+  f.style.strokeDasharray = C;
+  f.style.strokeDashoffset = n ? 0 : C;
+  $('#ring-text').textContent = String(n);
+}
 
 function greeting() {
   const h = new Date().getHours();
@@ -773,6 +995,25 @@ function greeting() {
 }
 
 function renderHeader() {
+  if (state.view === 'casa') {
+    const n = state.inv.length;
+    const month = spendSince(monthStart());
+    $('#greet').textContent = 'En casa';
+    $('#title').textContent = 'Lo que tienes';
+    $('#summary').textContent = (n ? `${n} producto${n > 1 ? 's' : ''}` : 'Nada todavía')
+      + (month.total ? ` · ${money(month.total)} este mes` : '');
+    setRingCount(n);
+    return;
+  }
+  if (state.view === 'gasto') {
+    const month = spendSince(monthStart());
+    const mes = new Date().toLocaleDateString('es-MX', { month: 'long' });
+    $('#greet').textContent = 'Gastos de ' + mes;
+    $('#title').textContent = money(month.total);
+    $('#summary').textContent = month.count ? `${month.count} compra${month.count > 1 ? 's' : ''} este mes` : 'Sin compras este mes';
+    setRingCount(month.count);
+    return;
+  }
   if (state.view === 'shop') {
     const S = state.shopSel;
     const items = state.items.filter(inShopFilter);
@@ -957,9 +1198,91 @@ function renderShop() {
   done.forEach((it) => cart.appendChild(productRow(it, { mode: grouped ? 'all-done' : 'shop' })));
 }
 
+// ---------- En casa ----------
+function renderCasa() {
+  const root = $('#casa-groups');
+  root.innerHTML = '';
+  const list = state.inv.slice().sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  $('#empty-casa').hidden = list.length > 0;
+  const note = $('#casa-note');
+  note.hidden = !(sheetOn() && state.sheet.old);
+  note.textContent = 'Esto se guarda en tu celular. Para que llegue a tu Google Sheet, actualiza su script (viene en las instrucciones).';
+  for (const [aid, items] of byAisle(list)) {
+    root.appendChild(el('div', 'aisle', aisleName(aid)));
+    items.forEach((x) => root.appendChild(invRow(x)));
+  }
+}
+function invRow(x) {
+  const wrap = el('div', 'inv-row');
+  const row = el('div', 'row');
+  const main = el('button', 'row-main');
+  main.type = 'button';
+  main.appendChild(el('span', 'row-name', x.name));
+  const when = x.bought ? 'Comprado ' + agoText(x.bought) : 'Ya lo tenías';
+  main.appendChild(el('span', 'row-sub', when + (x.price != null ? ' · ' + money(x.price) : '')));
+  main.addEventListener('click', () => openInv(x.id));
+  const out = el('button', 'out-btn', 'Se acabó');
+  out.type = 'button';
+  out.setAttribute('aria-label', `Se acabó ${x.name}`);
+  out.addEventListener('click', () => ranOut(x.id, true));
+  row.append(productPic(x.name, x.store), main);
+  if (x.qty) row.appendChild(el('span', 'qty', x.qty));
+  row.appendChild(out);
+  wrap.appendChild(row);
+  return wrap;
+}
+
+// ---------- Gastos ----------
+function monthStart() { const d = new Date(); return dayStr(new Date(d.getFullYear(), d.getMonth(), 1)); }
+function weekStart() { const d = new Date(); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return dayStr(d); } // lunes
+function spendSince(day) {
+  const list = state.buys.filter((b) => b.day >= day);
+  const total = list.reduce((sum, b) => sum + (b.price || 0), 0);
+  return { list, total: Math.round(total * 100) / 100, count: list.length, noPrice: list.filter((b) => b.price == null).length };
+}
+function renderGasto() {
+  const week = spendSince(weekStart());
+  const month = spendSince(monthStart());
+  $('#spend-week').textContent = money(week.total);
+  $('#spend-month').textContent = money(month.total);
+  const note = $('#spend-note');
+  note.hidden = !month.noPrice;
+  note.textContent = month.noPrice === 1 ? '1 compra de este mes no tiene precio. Tócala en En casa para ponérselo.'
+    : `${month.noPrice} compras de este mes no tienen precio. Tócalas en En casa para ponérselo.`;
+  const empty = state.buys.length === 0;
+  $('#empty-gasto').hidden = !empty;
+  $('#gasto-body').hidden = empty;
+
+  const places = {};
+  for (const b of month.list) if (b.price) places[b.store] = (places[b.store] || 0) + b.price;
+  const pbox = $('#spend-places');
+  pbox.innerHTML = '';
+  const sorted = Object.entries(places).sort((a, b) => b[1] - a[1]);
+  $('#spend-places-title').hidden = sorted.length === 0;
+  for (const [sid, amt] of sorted) {
+    const row = el('div', 'row spend-row');
+    const tile = el('span', 'tile'); tile.appendChild(icon(sid));
+    row.append(tile, el('span', 'row-main row-name', store(sid).label), el('span', 'amount', money(Math.round(amt * 100) / 100)));
+    pbox.appendChild(row);
+  }
+
+  const lbox = $('#spend-last');
+  lbox.innerHTML = '';
+  for (const b of state.buys.slice(-30).reverse()) {
+    const row = el('div', 'row spend-row');
+    const main = el('span', 'row-main');
+    main.append(el('span', 'row-name', b.name), el('span', 'row-sub', shortDay(b.day) + (b.out ? ' · se acabó ' + agoText(b.out) : '')));
+    row.append(productPic(b.name, b.store), main, el('span', 'amount' + (b.price == null ? ' none' : ''), b.price == null ? 'Sin precio' : money(b.price)));
+    lbox.appendChild(row);
+  }
+}
+
 function render() {
   renderHeader();
-  if (state.view === 'list') renderList(); else renderShop();
+  if (state.view === 'list') renderList();
+  else if (state.view === 'shop') renderShop();
+  else if (state.view === 'casa') renderCasa();
+  else renderGasto();
 }
 
 // ---------- Hoja: agregar ----------
@@ -977,6 +1300,9 @@ function renderWorkToggle(btn, on) {
 
 function openAdd() {
   addChoice = null; addWork = null; showAllStores = false;
+  addMode = state.view === 'casa' ? 'casa' : 'list';
+  $('#add-title').textContent = addMode === 'casa' ? 'Ya lo tengo en casa' : 'Agregar';
+  $('#work-toggle').hidden = addMode === 'casa';
   $('#item-name').value = ''; $('#item-qty').value = '';
   $('#added-note').hidden = true;
   renderAdd();
@@ -1008,7 +1334,11 @@ function renderAdd() {
   const name = $('#item-name').value.trim();
   const box = $('#add-stores');
   box.innerHTML = '';
-  if (name.length < 2) {
+  if (addMode === 'casa') {
+    $('#add-where').hidden = true;
+    fillPic($('#add-icon'), name.length < 2 ? '' : name, name.length < 2 ? 'otros' : placeFor(name).store);
+    $('#add-submit').textContent = 'Agregar a En casa';
+  } else if (name.length < 2) {
     $('#add-where').hidden = true;
     fillPic($('#add-icon'), '', 'otros');
     $('#add-submit').textContent = 'Agregar';
@@ -1030,7 +1360,7 @@ function renderAdd() {
 
 function renderSuggestions() {
   const typed = norm($('#item-name').value);
-  const pending = new Set(state.items.filter((i) => !i.done).map((i) => norm(i.name)));
+  const pending = new Set((addMode === 'casa' ? state.inv : state.items.filter((i) => !i.done)).map((i) => norm(i.name)));
   const list = Object.entries(state.history)
     .filter(([k]) => !pending.has(k) && (!typed || k.includes(typed)))
     .sort((a, b) => b[1].count - a[1].count)
@@ -1041,7 +1371,7 @@ function renderSuggestions() {
   for (const [, h] of list) {
     const emo = iconFor(h.name);
     box.appendChild(pill(`${emo ? emo + ' ' : '+ '}${h.name}`, false, () => {
-      const it = addItem(h.name, '', h.store);
+      const it = addMode === 'casa' ? addInv(h.name, '', h.store) : addItem(h.name, '', h.store);
       noteAdded(it);
       $('#item-name').value = '';
       renderAdd();
@@ -1054,7 +1384,7 @@ function noteAdded(it) {
   const n = $('#added-note');
   const emo = iconFor(it.name);
   n.innerHTML = '';
-  n.append(`${emo ? emo + ' ' : ''}`, el('b', null, it.name), ` → ${store(it.store).label}`);
+  n.append(`${emo ? emo + ' ' : ''}`, el('b', null, it.name), ` → ${addMode === 'casa' ? 'En casa' : store(it.store).label}`);
   n.hidden = true; void n.offsetWidth; n.hidden = false;
   vibrate(10);
 }
@@ -1109,9 +1439,62 @@ function saveEditor() {
   closeEditor(); save(); render();
 }
 
+// ---------- Hoja: precio (al comprar) y detalle de lo que tienes en casa ----------
+function showPriceSheet() {
+  $('#price-sheet').hidden = false;
+  hideToast();
+  $('#price-input').focus({ preventScroll: true });
+  setTimeout(fitKeyboard, 150);
+  setTimeout(fitKeyboard, 350);
+}
+function askPrice(it) {
+  pricing = { mode: 'buy', id: it.id };
+  $('#price-title').textContent = '¿Cuánto pagaste?';
+  $('#price-for').textContent = it.qty ? `${it.name} · ${it.qty} (lo que pagaste por todo)` : it.name;
+  fillPic($('#price-icon'), it.name, it.store);
+  $('#price-input').value = '';
+  $('#price-skip').hidden = false;
+  $('#price-inv').hidden = true;
+  showPriceSheet();
+}
+function openInv(id) {
+  const x = state.inv.find((v) => v.id === id);
+  if (!x) return;
+  pricing = { mode: 'inv', id };
+  $('#price-title').textContent = x.name;
+  $('#price-for').textContent = (x.bought ? 'Comprado ' + agoText(x.bought) : 'Ya lo tenías en casa') + (x.qty ? ' · ' + x.qty : '') + '. ¿Cuánto pagaste?';
+  fillPic($('#price-icon'), x.name, x.store);
+  $('#price-input').value = x.price == null ? '' : String(x.price);
+  $('#price-skip').hidden = true;
+  $('#price-inv').hidden = false;
+  $('#price-sheet').hidden = false;
+  hideToast();
+}
+// keep = tocaste Guardar. Al comprar, cerrar de otra forma = "Sin precio".
+function closePrice(keep) {
+  if (!pricing) return;
+  const raw = $('#price-input').value.trim();
+  const price = keep ? parsePrice(raw) : null;
+  if (keep && raw && price === null) { showToast('Escribe solo el número, por ejemplo 45.50'); return; }
+  const p = pricing;
+  pricing = null;
+  $('#price-sheet').hidden = true;
+  $('#price-input').blur();
+  if (p.mode === 'buy') commitBuy(p.id, price);
+  else if (keep) setInvPrice(p.id, price);
+}
+function closeInvAnd(fn) {
+  const p = pricing;
+  pricing = null;
+  $('#price-sheet').hidden = true;
+  if (p && p.mode === 'inv') fn(p.id);
+}
+
 // ---------- Eventos ----------
 $('#nav-list').append(icon('list'), 'Mi lista');
 $('#nav-shop').append(icon('bag'), 'De compras');
+$('#nav-casa').append(icon('home'), 'En casa');
+$('#nav-gasto').append(icon('coin'), 'Gastos');
 $('#fab').appendChild(icon('plus'));
 $('#qty-minus').appendChild(icon('minus'));
 $('#qty-plus').appendChild(icon('plus'));
@@ -1119,6 +1502,13 @@ $('#qty-plus').appendChild(icon('plus'));
 enableDragScroll($('#shop-filter'));
 $('#nav-list').addEventListener('click', () => setView('list'));
 $('#nav-shop').addEventListener('click', () => setView('shop'));
+$('#nav-casa').addEventListener('click', () => setView('casa'));
+$('#nav-gasto').addEventListener('click', () => setView('gasto'));
+$('#price-save').addEventListener('click', () => closePrice(true));
+$('#price-skip').addEventListener('click', () => closePrice(false));
+$('#price-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); closePrice(true); } });
+$('#inv-out').addEventListener('click', () => closeInvAnd((id) => ranOut(id, true)));
+$('#inv-remove').addEventListener('click', () => closeInvAnd((id) => ranOut(id, false)));
 $('#fab').addEventListener('click', openAdd);
 $('#add-close').addEventListener('click', closeAdd);
 $('#item-name').addEventListener('input', () => { addChoice = null; addWork = null; renderAdd(); });
@@ -1130,7 +1520,8 @@ $('#add-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const name = $('#item-name').value;
   if (!name.trim()) { $('#item-name').focus(); return; }
-  const it = addItem(name, $('#item-qty').value, addChoice || 'auto', effectiveWork(name));
+  const it = addMode === 'casa' ? addInv(name, $('#item-qty').value)
+    : addItem(name, $('#item-qty').value, addChoice || 'auto', effectiveWork(name));
   noteAdded(it);
   $('#item-name').value = ''; $('#item-qty').value = '';
   addChoice = null; addWork = null; showAllStores = false;
@@ -1148,9 +1539,11 @@ $('#edit-delete').addEventListener('click', () => { const id = editing.id; close
 for (const id of ['add-sheet', 'edit-sheet']) {
   $('#' + id).addEventListener('click', (e) => { if (e.target.id === id) id === 'add-sheet' ? closeAdd() : closeEditor(); });
 }
+$('#price-sheet').addEventListener('click', (e) => { if (e.target.id === 'price-sheet') closePrice(false); });
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
-  if (editing) closeEditor(); else if (!$('#add-sheet').hidden) closeAdd();
+  if (pricing) closePrice(false);
+  else if (editing) closeEditor(); else if (!$('#add-sheet').hidden) closeAdd();
 });
 
 // ---------- Inicio ----------
@@ -1166,6 +1559,8 @@ state.shopSel = state.shopSel.slice(0, 1); // solo un lugar a la vez
 delete state.shopStore;
 state.sheet = Object.assign(emptySheet(), state.sheet || {});
 if (!Array.isArray(state.sheet.queue)) state.sheet.queue = [];
+if (!Array.isArray(state.inv)) state.inv = [];
+if (!Array.isArray(state.buys)) state.buys = [];
 save();
 setView(state.view);
 syncSheet();

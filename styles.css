@@ -507,3 +507,39 @@ button:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
 .sheet-card-text span { font-size: 12px; color: var(--muted); }
 .sheet-card .link { margin: 0; flex: none; padding: 6px 4px; }
 .sheet-card .link:disabled { opacity: .5; }
+
+/* =========================================================
+   EN CASA (inventario) y GASTOS
+   ========================================================= */
+/* Barra inferior con 4 pestañas y el + en medio */
+.bottom-nav .nav-btn { flex: 1; min-width: 0; padding: 10px 2px; white-space: nowrap; }
+.bottom-nav .fab { flex: none; margin: -30px 4px 0; }
+
+.inv-row { margin-bottom: 6px; }
+.inv-row .row { padding: 10px 10px 10px 12px; }
+.out-btn {
+  flex: none; border: 1px solid var(--line); border-radius: 999px; padding: 8px 12px;
+  font-size: 12px; font-weight: 600; color: var(--muted); white-space: nowrap;
+  background: linear-gradient(180deg, var(--control-top), var(--control-bottom)); box-shadow: var(--shadow-raised-sm);
+}
+.out-btn:active { box-shadow: var(--shadow-pressed); color: var(--pink); border-color: #4a1035; }
+.casa-note { margin: 4px 2px 12px; font-size: 12px; color: var(--muted); }
+
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 6px 0 10px; }
+.stat {
+  display: flex; flex-direction: column; gap: 6px; padding: 14px; border-radius: var(--radius);
+  border: 1px solid var(--line); background: linear-gradient(180deg, var(--surface-top), var(--surface-bottom)); box-shadow: var(--shadow-raised);
+}
+.stat-label { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); font-weight: 600; }
+.stat b { font-family: "Roboto Mono", ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; font-size: 24px; font-weight: 500; color: var(--blue); text-shadow: 0 0 10px rgba(0,145,185,.4); overflow-wrap: anywhere; }
+.spend-row { margin-bottom: 6px; }
+.spend-row .row-main { display: block; }
+.spend-row .tile { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; flex: none; }
+.amount { flex: none; font-family: "Roboto Mono", ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; font-size: 14px; font-weight: 500; color: var(--blue); }
+.amount.none { color: var(--faint); font-family: inherit; font-size: 12px; }
+
+.price-for { margin: -4px 0 14px; font-size: 14px; color: var(--muted); }
+.price-row .money-sign { font-family: "Roboto Mono", ui-monospace, Consolas, monospace; font-size: 20px; color: var(--blue); }
+.price-row input { font-family: "Roboto Mono", ui-monospace, Consolas, monospace; font-size: 22px; }
+#price-inv .btn-outline { margin-top: 12px; }
+.inv-remove { display: block; width: 100%; margin: 12px 0 0; text-align: center; color: var(--muted); font-weight: 500; }
