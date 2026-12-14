@@ -533,6 +533,7 @@ button:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
 .stat-label { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); font-weight: 600; }
 .stat b { font-family: "Roboto Mono", ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; font-size: 24px; font-weight: 500; color: var(--blue); text-shadow: 0 0 10px rgba(0,145,185,.4); overflow-wrap: anywhere; }
 .spend-row { margin-bottom: 6px; }
+.swipe .spend-row { margin-bottom: 0; }
 .spend-row .row-main { display: block; }
 .spend-row .tile { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; flex: none; }
 .amount { flex: none; font-family: "Roboto Mono", ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; font-size: 14px; font-weight: 500; color: var(--blue); }

@@ -54,6 +54,10 @@ Puedes agregar filas a mano (Artículo y lo demás que quieras): la app las mues
 Con esto se puede sacar el gasto por semana o mes (sumar E por fecha) y cada
 cuánto se acaba cada cosa (columna G).
 
+La pestaña **Gastos** de la app sale de aquí: si borras una fila de Historial, esa
+compra se quita de la app la próxima vez que se actualice. En la app también puedes
+borrar una compra deslizándola a la izquierda en **Gastos**; eso borra su fila aquí.
+
 ## Si ya tenías el script conectado (actualizar)
 
 El enlace `/exec` se queda igual, así que no tienes que volver a pegarlo en la app.
@@ -84,5 +88,6 @@ Listo. La app revisa la Sheet al abrirse, al volver a ella y cuando toques **Act
 - El enlace `/exec` funciona como llave: quien lo tenga puede ver y cambiar tu lista. No lo compartas.
 - Si algún día cambias el código del script, usa **Implementar > Gestionar implementaciones > Editar > Nueva versión** para que el enlace siga siendo el mismo.
 - Si la app se actualiza antes que el script, lo del inventario se guarda en tu celular y se manda solo cuando actualices el script. La tarjeta de Google Sheet te avisa.
+- Si la app se actualiza antes que el script, una compra que borres en Gastos se quita del celular, y su fila en Historial se borra cuando actualices el script.
 - Lo de trabajo no entra al inventario ni a los gastos.
 - Lo que agregas a mano en tu lista se queda solo en tu celular, como siempre.

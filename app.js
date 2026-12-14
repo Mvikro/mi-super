@@ -582,6 +582,23 @@ function ranOut(id, toList) {
   });
 }
 
+// Borrar una compra de Gastos (por ejemplo, una de prueba). Lo que hay en casa no cambia.
+function deleteBuy(id) {
+  const idx = state.buys.findIndex((b) => b.id === id);
+  if (idx < 0) return;
+  const [b] = state.buys.splice(idx, 1);
+  const op = { tipo: 'borrarcompra', id };
+  queueInv(op);
+  save(); render();
+  showToast(`Borraste la compra de ${b.name}`, 'Deshacer', () => {
+    const pending = state.sheet.queue.includes(op) && !inFlight.includes(op);
+    if (sheetOn() && !pending) { showToast('Ya se había borrado de tu Google Sheet'); return; }
+    state.sheet.queue = state.sheet.queue.filter((o) => o !== op);
+    state.buys.splice(Math.min(idx, state.buys.length), 0, b);
+    save(); render();
+  });
+}
+
 function showToast(text, actionLabel, fn) {
   $('#toast-text').textContent = text;
   $('#toast-action').textContent = actionLabel || '';
@@ -606,7 +623,7 @@ const SHEET_URL_OK = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec(\?
 let sheetBusy = false;
 let sheetTimer = null;
 let inFlight = [];        // cambios que van en camino a la Sheet ahorita
-const INV_OPS = new Set(['comprar', 'tengo', 'precio', 'descomprar', 'seacabo']);
+const INV_OPS = new Set(['comprar', 'tengo', 'precio', 'descomprar', 'seacabo', 'borrarcompra']);
 
 const sheetOn = () => !!(state.sheet && state.sheet.url);
 
@@ -737,6 +754,43 @@ function applyInv(rows) {
   state.inv = next;
 }
 
+// Los gastos salen de la pestaña Historial: lo que borres allá se quita aquí.
+// Solo se respetan los cambios del teléfono que todavía no llegan a la Sheet.
+function applyHist(rows) {
+  const q = state.sheet.queue;
+  const ids = (...t) => new Set(q.filter((o) => t.includes(o.tipo)).map((o) => o.id));
+  const pendingNew = ids('comprar');
+  const pendingGone = ids('borrarcompra', 'descomprar');
+  const pendingReopen = ids('tengo');
+  const pendingOut = new Map(q.filter((o) => o.tipo === 'seacabo').map((o) => [o.id, o.fecha]));
+  const pendingPrice = new Map(q.filter((o) => o.tipo === 'precio').map((o) => [o.id, parsePrice(o.valor)]));
+  const local = new Map(state.buys.map((b) => [b.id, b]));
+  const next = [];
+  const seen = new Set();
+  for (const r of rows) {
+    const id = String(r.id || '');
+    const name = capitalize(String(r.nombre || '').trim().replace(/\s+/g, ' ')).slice(0, 60);
+    if (!id || !name || seen.has(id) || !parseDay(r.fecha)) continue;
+    seen.add(id);
+    if (pendingGone.has(id)) continue;
+    const old = local.get(id);
+    const base = placeFor(name);
+    const cat = fromCategory(r.categoria);
+    const b = old || { id };
+    b.name = name;
+    b.store = cat ? cat.store : (old ? old.store : base.store);
+    b.aisle = cat && cat.aisle ? cat.aisle : (old && old.name === name ? old.aisle : base.aisle);
+    b.price = pendingPrice.has(id) ? pendingPrice.get(id) : parsePrice(r.precio);
+    b.day = r.fecha;
+    const out = pendingOut.has(id) ? pendingOut.get(id) : pendingReopen.has(id) ? '' : (parseDay(r.acabo) ? r.acabo : '');
+    if (out) b.out = out; else delete b.out;
+    next.push(b);
+  }
+  for (const b of state.buys) if (!seen.has(b.id) && pendingNew.has(b.id)) next.push(b);   // va en camino
+  next.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
+  state.buys = next.slice(-2000);
+}
+
 async function syncSheet({ manual = false } = {}) {
   if (!sheetOn() || sheetBusy) return;
   clearTimeout(sheetTimer);
@@ -756,11 +810,16 @@ async function syncSheet({ manual = false } = {}) {
     if (!data || !data.ok || !Array.isArray(data.items)) throw new Error('respuesta');
     // Un script viejo no regresa "inventario": esos cambios se guardan hasta que lo actualices.
     const invOk = Array.isArray(data.inventario);
-    state.sheet.queue = state.sheet.queue.filter((o) => !sent.includes(o) || (!invOk && INV_OPS.has(o.tipo)));
+    // Un script sin "historial" no sabe borrar compras: ese cambio espera a que lo actualices.
+    const histOk = Array.isArray(data.historial);
+    state.sheet.queue = state.sheet.queue.filter((o) => !sent.includes(o)
+      || (!invOk && INV_OPS.has(o.tipo)) || (!histOk && o.tipo === 'borrarcompra'));
     state.sheet.old = !invOk;
+    state.sheet.histOld = invOk && !histOk;
     inFlight = [];
     const added = applySheet(data.items);
     if (invOk) applyInv(data.inventario);
+    if (histOk) applyHist(data.historial);
     state.sheet.last = Date.now();
     state.sheet.error = '';
     save(); render();
@@ -809,6 +868,7 @@ function renderSheetCard() {
   if (!on) status = 'Conéctala para que te lleguen los ingredientes del menú.';
   else if (sheetBusy) status = 'Actualizando…';
   else if (s.old) status = 'Actualiza el script para guardar tu inventario';
+  else if (s.histOld) status = 'Actualiza el script para que tus gastos salgan de la Sheet';
   else if (s.error) status = s.error + (s.queue.length ? ` · ${s.queue.length} cambio${s.queue.length > 1 ? 's' : ''} por mandar` : '');
   else if (s.queue.length) status = `${s.queue.length} cambio${s.queue.length > 1 ? 's' : ''} por mandar`;
   else if (s.last) status = 'Al día · ' + new Date(s.last).toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' });
@@ -865,12 +925,12 @@ function productRow(it, { mode = 'list', buyAt = null, whereText = '' } = {}) {
 
   row.append(check, productPic(it.name, it.store), main);
   if (it.qty) row.appendChild(el('span', 'qty', it.qty));
-  if (mode === 'list') { wrap.append(bg, row); enableSwipe(wrap, row, it.id); }
+  if (mode === 'list') { wrap.append(bg, row); enableSwipe(wrap, row, () => removeItem(it.id)); }
   else wrap.append(row);
   return wrap;
 }
 
-function enableSwipe(wrap, row, id) {
+function enableSwipe(wrap, row, onRemove) {
   let x0 = 0, y0 = 0, dx = 0, active = false, horizontal = null;
   row.addEventListener('pointerdown', (e) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -894,7 +954,7 @@ function enableSwipe(wrap, row, id) {
       row.style.transform = 'translateX(-110%)';
       row.style.opacity = '0';
       vibrate(10);
-      setTimeout(() => removeItem(id), 200);
+      setTimeout(onRemove, 200);
     } else {
       row.style.transform = '';
     }
@@ -1269,11 +1329,16 @@ function renderGasto() {
   const lbox = $('#spend-last');
   lbox.innerHTML = '';
   for (const b of state.buys.slice(-30).reverse()) {
+    const wrap = el('div', 'swipe');
+    const bg = el('div', 'swipe-bg');
+    bg.append(icon('trash'), 'Borrar');
     const row = el('div', 'row spend-row');
     const main = el('span', 'row-main');
     main.append(el('span', 'row-name', b.name), el('span', 'row-sub', shortDay(b.day) + (b.out ? ' · se acabó ' + agoText(b.out) : '')));
     row.append(productPic(b.name, b.store), main, el('span', 'amount' + (b.price == null ? ' none' : ''), b.price == null ? 'Sin precio' : money(b.price)));
-    lbox.appendChild(row);
+    wrap.append(bg, row);
+    enableSwipe(wrap, row, () => deleteBuy(b.id));
+    lbox.appendChild(wrap);
   }
 }
 
